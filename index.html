@@ -1,0 +1,604 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Canhonaço</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --bg:#14161c; --panel:#1f232c; --ink:#e9e6df; --muted:#9aa0ab; --accent:#f2b134; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.4 system-ui, sans-serif;
+         display:flex; flex-direction:column; align-items:center; padding:16px; gap:12px; }
+  h1 { margin:0; font-size:22px; letter-spacing:.08em; }
+  h1 span { color:var(--accent); }
+  #wrap { width:min(100%, 1100px); }
+  canvas { width:100%; aspect-ratio:16/9; display:block; border-radius:10px; background:#87b6d8;
+           box-shadow:0 10px 40px #0008; touch-action:none; }
+  #hud { width:min(100%, 1100px); display:flex; flex-wrap:wrap; gap:12px 24px; align-items:center;
+         background:var(--panel); padding:12px 16px; border-radius:10px; }
+  label { display:flex; align-items:center; gap:8px; color:var(--muted); }
+  label b { color:var(--ink); min-width:3.2em; font-variant-numeric:tabular-nums; }
+  input[type=range] { width:160px; accent-color:var(--accent); }
+  button, select { font:inherit; border:0; border-radius:8px; padding:8px 14px; cursor:pointer;
+                   background:#2d3340; color:var(--ink); }
+  #fire { background:var(--accent); color:#231a05; font-weight:700; padding:8px 22px; }
+  button:disabled, input:disabled { opacity:.45; cursor:not-allowed; }
+  .spacer { flex:1; }
+  #wrap { position:relative; }
+  #menu { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
+          gap:14px; background:#0b0d12b8; border-radius:10px; backdrop-filter:blur(2px); text-align:center; padding:16px; }
+  #menu[hidden] { display:none; }
+  #menu h2 { margin:0 0 6px; font-size:clamp(24px, 5vw, 44px); letter-spacing:.06em; }
+  #menu button { width:min(280px, 80%); padding:14px; font-size:17px; font-weight:700; }
+  #menu .cpu { background:var(--accent); color:#231a05; }
+  #menu p { margin:0; color:var(--muted); }
+  small { color:var(--muted); }
+</style>
+</head>
+<body>
+<h1>CANHO<span>NAÇO</span></h1>
+<div id="wrap">
+  <canvas id="game"></canvas>
+  <div id="menu">
+    <h2>Escolha o modo</h2>
+    <button class="cpu" data-mode="cpu">Contra o computador</button>
+    <button data-mode="pvp">Contra outra pessoa</button>
+    <p>No modo de 2 jogadores vocês revezam o mesmo teclado ou a mesma tela.</p>
+  </div>
+</div>
+<div id="hud">
+  <label>Ângulo <input id="angle" type="range" min="0" max="180" step="0.5"><b id="angleV"></b></label>
+  <label>Força <b id="powerV"></b></label>
+  <button id="fire">SEGURE P/ CARREGAR</button>
+  <span class="spacer"></span>
+  <span id="modeV"></span>
+  <button id="changeMode">Trocar modo</button>
+  <button id="newGame">Nova rodada</button>
+</div>
+<small>Setas: ângulo · Shift: ajuste fino · segure Espaço para carregar a força, solte para atirar · Enter: nova rodada · Esc: menu</small>
+
+<script src="physics.js"></script>
+<script>
+"use strict";
+const W = 960, H = 540, DT = Physics.DT, G = Physics.G;
+const cv = document.getElementById("game"), ctx = cv.getContext("2d");
+const dpr = Math.min(2, window.devicePixelRatio || 1);
+cv.width = W * dpr; cv.height = H * dpr; ctx.scale(dpr, dpr);
+
+const $ = (id) => document.getElementById(id);
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+// ---------- terrain: a destructible pixel mask ----------
+const mask = new Uint8Array(W * H);
+const grassLine = new Int16Array(W);   // original surface, so craters show dirt, not grass
+const grain = new Uint8Array(W * H).map(() => Math.random() * 255);
+const terrainCv = document.createElement("canvas");
+terrainCv.width = W; terrainCv.height = H;
+const tctx = terrainCv.getContext("2d");
+const terrainImg = tctx.createImageData(W, H);
+
+const solid = (x, y) => {
+  x = Math.floor(x); y = Math.floor(y);
+  if (y >= H) return true;
+  if (x < 0 || x >= W || y < 0) return false;
+  return mask[y * W + x] === 1;
+};
+const offField = (x, y) => x < -60 || x > W + 60 || y > H + 60;
+
+function genTerrain(pads) {
+  const ph = [rand(0, 6), rand(0, 6), rand(0, 6)];
+  const hill = rand(40, 150);
+  const h = new Float32Array(W);
+  for (let x = 0; x < W; x++) {
+    const u = x / W;
+    h[x] = H * 0.66
+      + Math.sin(u * 5 + ph[0]) * 45 + Math.sin(u * 13 + ph[1]) * 18 + Math.sin(u * 31 + ph[2]) * 5
+      - hill * Math.exp(-(((x - W / 2) / (W * 0.16)) ** 2));
+    h[x] = clamp(h[x], H * 0.3, H - 40);
+  }
+  for (const px of pads) {
+    const base = h[Math.round(px)];
+    for (let x = Math.round(px - 30); x <= px + 30; x++) {
+      const t = clamp((Math.abs(x - px) - 18) / 12, 0, 1);   // flat pad, eased shoulders
+      h[x] = base + (h[x] - base) * t * t;
+    }
+  }
+  mask.fill(0);
+  for (let x = 0; x < W; x++) {
+    grassLine[x] = Math.round(h[x]);
+    for (let y = grassLine[x]; y < H; y++) mask[y * W + x] = 1;
+  }
+  renderTerrain();
+  return pads.map((px) => grassLine[Math.round(px)]);
+}
+
+function renderTerrain() {
+  const d = terrainImg.data;
+  for (let x = 0; x < W; x++) {
+    let depth = 0;
+    for (let y = 0; y < H; y++) {
+      const i = y * W + x, o = i * 4;
+      if (!mask[i]) { depth = 0; d[o + 3] = 0; continue; }
+      depth++;
+      const n = (grain[i] - 128) / 128;
+      let r, g, b;
+      const fromTop = y - grassLine[x];
+      if (fromTop < 4 && depth === fromTop + 1) { r = 120; g = 178; b = 64; }        // grass blade layer
+      else if (fromTop < 9 && depth === fromTop + 1) { r = 78; g = 128; b = 46; }    // grass roots
+      else if (depth < 4) { r = 58; g = 40; b = 30; }                                 // scorched crater rim
+      else {
+        const k = clamp((y - grassLine[x]) / 260, 0, 1);
+        const band = Math.sin(y * 0.11 + Math.sin(x * 0.012) * 3) * 10;
+        r = 160 - k * 70 + band; g = 112 - k * 50 + band * 0.6; b = 70 - k * 30 + band * 0.3;
+      }
+      d[o] = r + n * 12; d[o + 1] = g + n * 10; d[o + 2] = b + n * 8; d[o + 3] = 255;
+    }
+  }
+  tctx.putImageData(terrainImg, 0, 0);
+}
+
+function carve(cx, cy, r) {
+  for (let y = Math.max(0, Math.floor(cy - r)); y <= Math.min(H - 1, cy + r); y++)
+    for (let x = Math.max(0, Math.floor(cx - r)); x <= Math.min(W - 1, cx + r); x++)
+      if ((x - cx) ** 2 + (y - cy) ** 2 <= r * r) mask[y * W + x] = 0;
+  renderTerrain();
+}
+
+// ---------- background (static) ----------
+const bgCv = document.createElement("canvas");
+bgCv.width = W; bgCv.height = H;
+(function paintBackground() {
+  const b = bgCv.getContext("2d");
+  const sky = b.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, "#3d74b8"); sky.addColorStop(0.6, "#9ac7e3"); sky.addColorStop(1, "#f3dcb4");
+  b.fillStyle = sky; b.fillRect(0, 0, W, H);
+  const sun = b.createRadialGradient(780, 110, 10, 780, 110, 120);
+  sun.addColorStop(0, "#fff8dd"); sun.addColorStop(0.25, "#ffe9a8cc"); sun.addColorStop(1, "#ffe9a800");
+  b.fillStyle = sun; b.fillRect(600, 0, 360, 260);
+  const layers = [["#8eb0cc", 0.52, 50, 0.004], ["#6f93b2", 0.6, 38, 0.007]];
+  for (const [col, base, amp, f] of layers) {
+    b.fillStyle = col; b.beginPath(); b.moveTo(0, H);
+    const p = rand(0, 100);
+    for (let x = 0; x <= W; x += 4)
+      b.lineTo(x, H * base - Math.abs(Math.sin(x * f + p)) * amp - Math.sin(x * f * 3.7 + p) * amp * 0.3);
+    b.lineTo(W, H); b.fill();
+  }
+})();
+
+const clouds = Array.from({ length: 6 }, () => ({ x: rand(0, W), y: rand(30, 170), s: rand(0.6, 1.4) }));
+
+// ---------- sound (synthesized, no assets) ----------
+let AC = null;
+function noise(dur, freq, vol) {
+  try {
+    AC = AC || new (window.AudioContext || window.webkitAudioContext)();
+    const buf = AC.createBuffer(1, Math.floor(AC.sampleRate * dur), AC.sampleRate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < ch.length; i++) ch[i] = (Math.random() * 2 - 1) * (1 - i / ch.length) ** 2;
+    const src = AC.createBufferSource(); src.buffer = buf;
+    const f = AC.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = freq;
+    const g = AC.createGain(); g.gain.value = vol;
+    src.connect(f).connect(g).connect(AC.destination); src.start();
+  } catch { /* audio is optional */ }
+}
+
+// ---------- game state ----------
+const S = {
+  mode: "cpu", players: [], turn: 0, wind: 0, phase: "aim", timer: 0,
+  shell: null, trail: [], parts: [], shake: 0, flash: 0, score: [0, 0], cpu: null, cpuShots: 0,
+};
+const BLAST = 28;
+
+function newRound() {
+  const pads = [rand(W * 0.08, W * 0.2), rand(W * 0.8, W * 0.92)];
+  const ys = genTerrain(pads);
+  const human2 = S.mode === "pvp";
+  S.players = [
+    { name: "Vermelho", color: "#d9483b", x: pads[0], y: ys[0], angle: 45, power: 60, hp: 100, cpu: false, vy: 0, fallFrom: 0, trail: [] },
+    { name: human2 ? "Azul" : "CPU", color: "#3b7dd9", x: pads[1], y: ys[1], angle: 135, power: 60, hp: 100, cpu: !human2, vy: 0, fallFrom: 0, trail: [] },
+  ];
+  S.turn = Math.random() < 0.5 ? 0 : 1;
+  S.wind = Math.round(rand(-60, 60));
+  S.parts = []; S.shell = null; S.cpuShots = 0;
+  startTurn();
+}
+
+function startTurn() {
+  S.phase = "aim"; S.timer = 0; S.cpu = null; S.charge = null;
+  const p = S.players[S.turn];
+  if (p.cpu) S.cpu = { plan: cpuAim(p, S.players[1 - S.turn]), from: { a: p.angle, p: p.power } };
+  syncHud();
+}
+
+const muzzle = (p) => {
+  const a = (p.angle * Math.PI) / 180;
+  return { x: p.x + Math.cos(a) * 25, y: p.y - 10 - Math.sin(a) * 25 };
+};
+
+// Terrain plus live cannons (cannons aren't in the mask; they're hit by box).
+const hitsAnything = (x, y) =>
+  solid(x, y) || S.players.some((p) => p.hp > 0 && Math.abs(x - p.x) < 12 && y > p.y - 17 && y < p.y + 1);
+
+const CHARGE_RATE = 62;   // power per second while holding fire (~1.6 s to full)
+function startCharge() {
+  if (S.phase === "aim" && S.charge === null && !S.players[S.turn].cpu) S.charge = 0;
+}
+function release() {
+  if (S.charge === null) return;
+  const p = S.players[S.turn];
+  p.power = clamp(S.charge, 5, 100);
+  S.charge = null;
+  fire();
+}
+
+function fire() {
+  if (S.phase !== "aim") return;
+  const p = S.players[S.turn], m = muzzle(p);
+  p.lastPower = p.power;
+  S.shell = Physics.launch(m.x, m.y, p.angle, p.power);
+  S.trail = [{ x: m.x, y: m.y }];
+  S.phase = "flying"; S.timer = 0;
+  noise(0.35, 2200, 0.35);
+  const a = (p.angle * Math.PI) / 180;
+  for (let i = 0; i < 14; i++) {
+    const v = rand(20, 120);
+    S.parts.push({ k: "smoke", x: m.x, y: m.y, vx: Math.cos(a + rand(-0.5, 0.5)) * v, vy: -Math.sin(a + rand(-0.5, 0.5)) * v, r: rand(3, 7), life: rand(0.6, 1.2), max: 1.2 });
+  }
+  syncHud();
+}
+
+function explode(x, y) {
+  carve(x, y, BLAST);
+  noise(1.3, 480, 0.9);
+  S.shake = 14; S.flash = 1;
+  for (const p of S.players) {
+    const d = Math.hypot(p.x - x, p.y - 8 - y);
+    const dmg = d < BLAST + 16 ? Math.round(65 * (1 - d / (BLAST + 16)) + (d < 14 ? 10 : 0)) : 0;
+    if (dmg > 0 && p.hp > 0) {
+      p.hp = Math.max(0, p.hp - dmg);
+      S.parts.push({ k: "text", x: p.x, y: p.y - 46, vx: 0, vy: -30, txt: "-" + dmg, life: 1.4, max: 1.4 });
+    }
+  }
+  S.parts.push({ k: "fire", x, y, r: BLAST * 1.5, life: 0.45, max: 0.45 });
+  for (let i = 0; i < 40; i++) {
+    const a = rand(0, Math.PI * 2), v = rand(80, 340);
+    S.parts.push({ k: "dirt", x: x + Math.cos(a) * 8, y: y + Math.sin(a) * 8, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 120, r: rand(1.5, 3.5), life: rand(1, 2.2), max: 2.2, c: Math.random() < 0.5 ? "#7a5236" : "#4e3424" });
+  }
+  for (let i = 0; i < 18; i++)
+    S.parts.push({ k: "smoke", x: x + rand(-14, 14), y: y + rand(-14, 14), vx: rand(-30, 30), vy: rand(-60, -10), r: rand(8, 16), life: rand(1.2, 2.4), max: 2.4 });
+  endShot();
+}
+
+function endShot() {
+  const p = S.players[S.turn];
+  p.trail = S.trail;
+  S.shell = null;
+  S.phase = "settle"; S.timer = 0;
+}
+
+// ---------- CPU: searches with the same physics, then misses on purpose ----------
+function cpuAim(me, foe) {
+  const dir = foe.x > me.x ? 1 : -1;
+  const tx = foe.x, ty = foe.y - 8;
+  let best = { score: Infinity, angle: 45, power: 60 };
+  const test = (elev, power) => {
+    const angle = dir > 0 ? elev : 180 - elev;
+    const a = (angle * Math.PI) / 180;
+    const start = Physics.launch(me.x + Math.cos(a) * 25, me.y - 10 - Math.sin(a) * 25, angle, power);
+    const r = Physics.simulate(start, S.wind, hitsAnything, offField, 12);
+    const score = Math.hypot(r.x - tx, r.y - ty);
+    if (score < best.score) best = { score, angle, power, elev };
+  };
+  for (let e = 15; e <= 80; e += 2.5) for (let pw = 25; pw <= 100; pw += 3) test(e, pw);
+  const e0 = best.elev, p0 = best.power;
+  for (let e = e0 - 2.5; e <= e0 + 2.5; e += 0.5) for (let pw = p0 - 3; pw <= p0 + 3; pw += 0.5) test(e, clamp(pw, 5, 100));
+  // Error shrinks each shot: the CPU "walks in" its fire like a human would.
+  const k = Math.max(0.12, 1 - S.cpuShots * 0.28);
+  S.cpuShots++;
+  return { angle: best.angle + rand(-1, 1) * 3 * k, power: clamp(best.power + rand(-1, 1) * 9 * k, 5, 100) };
+}
+
+// ---------- update ----------
+const keys = {};
+function update(dt) {
+  S.timer += dt;
+  S.shake = Math.max(0, S.shake - dt * 40);
+  S.flash = Math.max(0, S.flash - dt * 3);
+  for (const c of clouds) {
+    c.x += (S.wind * 0.35 + 4) * dt;
+    if (c.x > W + 120) c.x = -120; if (c.x < -120) c.x = W + 120;
+  }
+
+  const p = S.players[S.turn];
+  if (S.phase === "aim" && !p.cpu) {
+    const fine = keys.Shift ? 0.2 : 1;
+    const up = (S.players[1 - S.turn].x > p.x ? 1 : -1) * 40 * fine * dt;   // ↑ raises the barrel
+    if (keys.ArrowLeft) p.angle = clamp(p.angle + 40 * fine * dt, 0, 180);
+    if (keys.ArrowRight) p.angle = clamp(p.angle - 40 * fine * dt, 0, 180);
+    if (keys.ArrowUp) p.angle = clamp(p.angle + up, 0, 180);
+    if (keys.ArrowDown) p.angle = clamp(p.angle - up, 0, 180);
+    if (keys.ArrowLeft || keys.ArrowRight || keys.ArrowUp || keys.ArrowDown) syncHud();
+  }
+  if (S.phase === "aim" && S.cpu) {
+    const t = clamp((S.timer - 0.4) / 1.0, 0, 1), e = t * t * (3 - 2 * t);
+    p.angle = S.cpu.from.a + (S.cpu.plan.angle - S.cpu.from.a) * e;
+    if (S.timer > 1.7 && S.charge === null) S.charge = 0;
+    if (S.charge !== null && S.charge >= S.cpu.plan.power) { S.charge = S.cpu.plan.power; release(); }
+    syncHud();
+  }
+  // Worms-style power: hold to charge, release to fire; a full bar fires by itself.
+  if (S.phase === "aim" && S.charge !== null) {
+    S.charge += CHARGE_RATE * dt;
+    if (S.charge >= 100) { S.charge = 100; release(); }
+    syncHud();
+  }
+
+  if (S.phase === "flying") {
+    const sh = S.shell;
+    const hit = Physics.advance(sh, S.wind, hitsAnything);
+    if (Math.floor(S.timer / DT) % 3 === 0) S.trail.push({ x: sh.x, y: sh.y });
+    if (Math.random() < 0.5)
+      S.parts.push({ k: "smoke", x: sh.x, y: sh.y, vx: 0, vy: 0, r: rand(1.5, 3), life: 0.7, max: 0.7 });
+    if (hit) explode(hit.x, hit.y);
+    else if (offField(sh.x, sh.y) || S.timer > 30) endShot();
+  }
+
+  if (S.phase === "settle") {
+    let moving = false;
+    for (const pl of S.players) if (fall(pl, dt)) moving = true;
+    if (!moving && S.timer > 0.9) {
+      const dead = S.players.filter((pl) => pl.hp <= 0);
+      if (dead.length) {
+        S.phase = "over";
+        if (dead.length === 1) S.score[S.players.indexOf(dead[0]) ^ 1]++;
+        syncHud();
+      } else {
+        S.turn ^= 1;
+        S.wind = Math.round(clamp(S.wind + rand(-35, 35), -120, 120));
+        startTurn();
+      }
+    }
+  }
+
+  for (const q of S.parts) {
+    q.life -= dt;
+    if (q.k === "dirt") {
+      Physics.step(q, S.wind, dt);          // debris obeys the same ballistics
+      if (solid(q.x, q.y)) q.life = Math.min(q.life, 0.15), q.vx = q.vy = 0;
+    } else if (q.k === "smoke") {
+      q.vx += (S.wind - q.vx) * dt * 1.5; q.vy += (-25 - q.vy) * dt * 1.5;
+      q.x += q.vx * dt; q.y += q.vy * dt; q.r += dt * 6;
+    } else if (q.k === "text") q.y += q.vy * dt;
+  }
+  S.parts = S.parts.filter((q) => q.life > 0);
+}
+
+// Cannons drop into craters; long falls hurt.
+function fall(pl, dt) {
+  const supportedAt = (y) => [-7, -3, 0, 3, 7].some((o) => solid(pl.x + o, y));
+  if (supportedAt(pl.y)) return false;
+  if (pl.vy === 0) pl.fallFrom = pl.y;
+  pl.vy += G * dt;
+  const ny = pl.y + pl.vy * dt;
+  for (let y = Math.floor(pl.y) + 1; y <= Math.floor(ny); y++) {
+    if (supportedAt(y)) {
+      const dist = y - pl.fallFrom;
+      if (dist > 18 && pl.hp > 0) {
+        const dmg = Math.round((dist - 18) * 0.5);
+        pl.hp = Math.max(0, pl.hp - dmg);
+        S.parts.push({ k: "text", x: pl.x, y: y - 46, vx: 0, vy: -30, txt: "-" + dmg, life: 1.4, max: 1.4 });
+      }
+      pl.y = y; pl.vy = 0;
+      return true;
+    }
+  }
+  pl.y = ny;
+  return true;
+}
+
+// ---------- render ----------
+// Power wedge along the barrel: dots grow and go yellow→red as the shot charges.
+// A white ring marks last shot's power so you can repeat or correct it.
+function drawPowerMeter(p) {
+  const a = (p.angle * Math.PI) / 180, cx = Math.cos(a), cy = -Math.sin(a);
+  const N = 18, charge = S.charge ?? 0;
+  for (let i = 0; i < N; i++) {
+    const f = (i + 1) / N, d = 30 + i * 5.5, r = 1.5 + f * 4;
+    const x = p.x + cx * d, y = p.y - 10 + cy * d;
+    const lit = charge >= f * 100 - 0.01;
+    ctx.fillStyle = lit ? `hsl(${55 - f * 55},95%,${55 - f * 5}%)` : "#ffffff30";
+    ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+    if (p.lastPower && Math.abs(p.lastPower - f * 100) < 50 / N) {
+      ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(x, y, r + 2.5, 0, 7); ctx.stroke();
+    }
+  }
+}
+
+function drawCannon(p, active) {
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  if (p.hp <= 0) ctx.globalAlpha = 0.55;
+  ctx.save();
+  ctx.translate(0, -10);
+  ctx.rotate((-p.angle * Math.PI) / 180);
+  ctx.fillStyle = "#26272d";
+  ctx.beginPath(); ctx.roundRect(-2, -3.5, 26, 7, 3); ctx.fill();
+  ctx.fillRect(21, -4.5, 4, 9);
+  ctx.restore();
+  ctx.fillStyle = p.hp > 0 ? p.color : "#555";
+  ctx.beginPath(); ctx.moveTo(-12, -4); ctx.lineTo(12, -4); ctx.lineTo(8, -14); ctx.lineTo(-8, -14); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#0003"; ctx.fillRect(-12, -7, 24, 3);
+  for (const wx of [-7, 7]) {
+    ctx.fillStyle = "#3a2a1c"; ctx.beginPath(); ctx.arc(wx, -4, 5, 0, 7); ctx.fill();
+    ctx.fillStyle = "#b08a5a"; ctx.beginPath(); ctx.arc(wx, -4, 1.8, 0, 7); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  // health bar
+  ctx.fillStyle = "#0008"; ctx.fillRect(-18, -40, 36, 5);
+  ctx.fillStyle = p.hp > 50 ? "#6fd36a" : p.hp > 25 ? "#f2b134" : "#e2513f";
+  ctx.fillRect(-18, -40, (36 * p.hp) / 100, 5);
+  if (active) {
+    const bob = Math.sin(performance.now() / 180) * 3;
+    ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.moveTo(-6, -54 + bob); ctx.lineTo(6, -54 + bob); ctx.lineTo(0, -46 + bob); ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawTrail(pts, color, alpha) {
+  ctx.fillStyle = color; ctx.globalAlpha = alpha;
+  for (let i = 0; i < pts.length; i += 2) { ctx.beginPath(); ctx.arc(pts[i].x, pts[i].y, 1.6, 0, 7); ctx.fill(); }
+  ctx.globalAlpha = 1;
+}
+
+function drawWind() {
+  const cx = W / 2, cy = 26, len = S.wind * 0.6;
+  ctx.fillStyle = "#0006"; ctx.beginPath(); ctx.roundRect(cx - 95, 8, 190, 36, 10); ctx.fill();
+  ctx.fillStyle = "#fff"; ctx.font = "600 11px system-ui"; ctx.textAlign = "center";
+  ctx.fillText(`VENTO ${Math.abs(S.wind)}`, cx, 21);
+  ctx.strokeStyle = "#f2b134"; ctx.lineWidth = 3; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(cx - len / 2, cy + 8); ctx.lineTo(cx + len / 2, cy + 8); ctx.stroke();
+  if (Math.abs(len) > 4) {
+    const s = Math.sign(len), tip = cx + len / 2;
+    ctx.beginPath(); ctx.moveTo(tip, cy + 8); ctx.lineTo(tip - s * 7, cy + 3); ctx.moveTo(tip, cy + 8); ctx.lineTo(tip - s * 7, cy + 13); ctx.stroke();
+  }
+}
+
+function drawScoreboard() {
+  ctx.font = "600 14px system-ui";
+  S.players.forEach((p, i) => {
+    ctx.textAlign = i ? "right" : "left";
+    const x = i ? W - 16 : 16;
+    ctx.fillStyle = "#0006"; ctx.beginPath(); ctx.roundRect(i ? W - 186 : 8, 8, 178, 36, 10); ctx.fill();
+    ctx.fillStyle = p.color; ctx.fillText(`${p.name}  ${S.score[i]}`, x, 24);
+    ctx.fillStyle = "#fff"; ctx.font = "12px system-ui";
+    ctx.fillText(`${Math.round(p.hp)} HP`, x, 38);
+    ctx.font = "600 14px system-ui";
+  });
+}
+
+function render() {
+  ctx.save();
+  if (S.shake) ctx.translate(rand(-1, 1) * S.shake, rand(-1, 1) * S.shake);
+  ctx.drawImage(bgCv, 0, 0);
+  ctx.fillStyle = "#ffffffd0";
+  for (const c of clouds) {
+    ctx.beginPath();
+    for (const [dx, dy, r] of [[0, 0, 22], [22, -8, 26], [46, 0, 20], [24, 6, 22]]) {
+      ctx.moveTo(c.x + dx * c.s + r * c.s, c.y + dy * c.s);
+      ctx.arc(c.x + dx * c.s, c.y + dy * c.s, r * c.s, 0, 7);
+    }
+    ctx.fill();
+  }
+  for (const p of S.players) if (p.trail.length && S.phase !== "flying") drawTrail(p.trail, p.color, 0.45);
+  ctx.drawImage(terrainCv, 0, 0);
+  S.players.forEach((p, i) => drawCannon(p, i === S.turn && S.phase === "aim"));
+  if (S.phase === "aim") drawPowerMeter(S.players[S.turn]);
+  if (S.phase === "flying") drawTrail(S.trail, "#fff", 0.6);
+
+  for (const q of S.parts) {
+    const a = clamp(q.life / q.max, 0, 1);
+    if (q.k === "smoke") { ctx.fillStyle = `rgba(230,230,230,${a * 0.5})`; ctx.beginPath(); ctx.arc(q.x, q.y, q.r, 0, 7); ctx.fill(); }
+    else if (q.k === "dirt") { ctx.fillStyle = q.c; ctx.globalAlpha = a; ctx.fillRect(q.x, q.y, q.r, q.r); ctx.globalAlpha = 1; }
+    else if (q.k === "fire") {
+      const t = 1 - a, r = q.r * (0.4 + t * 0.8);
+      const g = ctx.createRadialGradient(q.x, q.y, 0, q.x, q.y, r);
+      g.addColorStop(0, `rgba(255,250,220,${a})`); g.addColorStop(0.4, `rgba(255,170,50,${a})`); g.addColorStop(1, "rgba(200,60,20,0)");
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(q.x, q.y, r, 0, 7); ctx.fill();
+    } else if (q.k === "text") {
+      ctx.globalAlpha = a; ctx.fillStyle = "#fff"; ctx.strokeStyle = "#000a"; ctx.lineWidth = 3;
+      ctx.font = "700 16px system-ui"; ctx.textAlign = "center";
+      ctx.strokeText(q.txt, q.x, q.y); ctx.fillText(q.txt, q.x, q.y); ctx.globalAlpha = 1;
+    }
+  }
+
+  const sh = S.shell;
+  if (sh) {
+    if (sh.y < 0) {   // above the screen: show a marker with height
+      ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.moveTo(sh.x, 4); ctx.lineTo(sh.x - 6, 14); ctx.lineTo(sh.x + 6, 14); ctx.fill();
+      ctx.font = "11px system-ui"; ctx.textAlign = "center"; ctx.fillText(`${Math.round(-sh.y)}`, sh.x, 28);
+    } else {
+      ctx.fillStyle = "#15161a"; ctx.beginPath(); ctx.arc(sh.x, sh.y, 3.5, 0, 7); ctx.fill();
+      ctx.fillStyle = "#fff6"; ctx.beginPath(); ctx.arc(sh.x - 1, sh.y - 1, 1.2, 0, 7); ctx.fill();
+    }
+  }
+  ctx.restore();
+
+  if (S.flash) { ctx.fillStyle = `rgba(255,240,200,${S.flash * 0.35})`; ctx.fillRect(0, 0, W, H); }
+  drawWind();
+  drawScoreboard();
+
+  if (S.phase === "over") {
+    const alive = S.players.find((p) => p.hp > 0);
+    ctx.fillStyle = "#0009"; ctx.fillRect(0, H / 2 - 60, W, 120);
+    ctx.textAlign = "center"; ctx.fillStyle = alive ? alive.color : "#fff";
+    ctx.font = "800 44px system-ui";
+    ctx.fillText(alive ? `${alive.name} venceu!` : "Empate!", W / 2, H / 2 + 6);
+    ctx.fillStyle = "#fff"; ctx.font = "16px system-ui";
+    ctx.fillText("Enter ou Novo jogo para a próxima rodada", W / 2, H / 2 + 38);
+  }
+}
+
+// ---------- HUD ----------
+function syncHud() {
+  const p = S.players[S.turn];
+  const dir = S.players[1 - S.turn].x > p.x ? 1 : -1;
+  const elev = dir > 0 ? p.angle : 180 - p.angle;   // angle shown relative to the enemy's side
+  $("angle").value = elev; $("angleV").textContent = elev.toFixed(1) + "°";
+  const shown = S.charge ?? p.lastPower;
+  $("powerV").textContent = shown == null ? "–" : shown.toFixed(0) + "%";
+  const locked = S.phase !== "aim" || p.cpu;
+  for (const id of ["angle", "fire"]) $(id).disabled = locked;
+}
+$("angle").addEventListener("input", (e) => {
+  const p = S.players[S.turn], dir = S.players[1 - S.turn].x > p.x ? 1 : -1;
+  const v = +e.target.value;
+  p.angle = dir > 0 ? v : 180 - v; syncHud();
+});
+// Pointer events cover mouse and touch: hold the button to charge, let go to fire.
+$("fire").addEventListener("pointerdown", (e) => { $("fire").setPointerCapture(e.pointerId); startCharge(); });
+$("fire").addEventListener("pointerup", () => { if (!S.players[S.turn].cpu) release(); });
+$("fire").addEventListener("pointercancel", () => { if (!S.players[S.turn].cpu) S.charge = null; });
+$("newGame").addEventListener("click", () => { $("newGame").blur(); newRound(); });
+$("changeMode").addEventListener("click", () => { $("changeMode").blur(); showMenu(); });
+for (const b of document.querySelectorAll("#menu button"))
+  b.addEventListener("click", () => {
+    S.mode = b.dataset.mode; S.score = [0, 0];
+    $("menu").hidden = true; b.blur();
+    $("modeV").textContent = S.mode === "cpu" ? "Você vs CPU" : "2 jogadores";
+    newRound();
+  });
+function showMenu() { newRound(); S.phase = "menu"; syncHud(); $("menu").hidden = false; }
+
+addEventListener("keydown", (e) => {
+  if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", " "].includes(e.key)) e.preventDefault();
+  keys[e.key] = true;
+  if (e.key === " " && !e.repeat) startCharge();
+  if (e.key === "Enter" && S.phase === "over") newRound();
+  if (e.key === "Escape") showMenu();
+});
+addEventListener("keyup", (e) => {
+  keys[e.key] = false;
+  if (e.key === " " && !S.players[S.turn].cpu) release();
+});
+addEventListener("blur", () => {   // losing focus mid-charge cancels the shot instead of firing it
+  for (const k in keys) keys[k] = false;
+  if (!S.players[S.turn].cpu) S.charge = null;
+});
+
+// ---------- loop: fixed timestep so the physics is frame-rate independent ----------
+let last = performance.now(), acc = 0;
+function frame(now) {
+  acc += Math.min(0.25, (now - last) / 1000);
+  last = now;
+  while (acc >= DT) { update(DT); acc -= DT; }
+  render();
+  requestAnimationFrame(frame);
+}
+showMenu();   // the round behind the menu stays frozen until a mode is picked
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
