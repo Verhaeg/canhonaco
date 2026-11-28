@@ -14,7 +14,7 @@ Dois canhões, um morro no meio e o vento mudando a cada turno. Mire, carregue a
 
 | Ação | Teclado | Toque / mouse |
 | --- | --- | --- |
-| Ângulo | ↑ ↓ ou ← → (Shift para ajuste fino) | controle de ângulo |
+| Ângulo | ↑ ↓ ou ← → (Shift para ajuste fino) | arraste na horizontal perto do canhão, ou o controle de ângulo |
 | Força e tiro | segure **Espaço**, solte para atirar | segure o botão, solte para atirar |
 | Nova rodada | Enter | botão Nova rodada |
 | Menu de modos | Esc | botão Trocar modo |

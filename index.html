@@ -29,6 +29,10 @@
   button, select { font:inherit; border:0; border-radius:8px; padding:8px 14px; cursor:pointer;
                    background:#2d3340; color:var(--ink); }
   #fire { background:var(--accent); color:#231a05; font-weight:700; padding:8px 22px; }
+  /* Holding the fire button must not start text selection, the iOS callout menu,
+     or a scroll gesture (which would fire pointercancel and drop the charge). */
+  body { -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; -webkit-tap-highlight-color:transparent; }
+  #fire { touch-action:none; }
   button:disabled, input:disabled { opacity:.45; cursor:not-allowed; }
   .spacer { flex:1; }
   #wrap { position:relative; }
@@ -62,7 +66,7 @@
   <button id="changeMode">Trocar modo</button>
   <button id="newGame">Nova rodada</button>
 </div>
-<small>Setas: ângulo · Shift: ajuste fino · segure Espaço para carregar a força, solte para atirar · Enter: nova rodada · Esc: menu</small>
+<small>Setas ou arraste de lado perto do canhão: ângulo · Shift: ajuste fino · segure Espaço para carregar a força, solte para atirar · Enter: nova rodada · Esc: menu</small>
 
 <script src="physics.js"></script>
 <script>
@@ -502,6 +506,13 @@ function render() {
   ctx.drawImage(terrainCv, 0, 0);
   S.players.forEach((p, i) => drawCannon(p, i === S.turn && S.phase === "aim"));
   if (S.phase === "aim") drawPowerMeter(S.players[S.turn]);
+  if (aimDrag && S.phase === "aim") {
+    const p = S.players[S.turn], dir = S.players[1 - S.turn].x > p.x ? 1 : -1;
+    const elev = dir > 0 ? p.angle : 180 - p.angle;
+    ctx.font = "700 15px system-ui"; ctx.textAlign = "center"; ctx.lineWidth = 3;
+    ctx.strokeStyle = "#000a"; ctx.fillStyle = "#fff";
+    ctx.strokeText(elev.toFixed(1) + "°", p.x, p.y - 66); ctx.fillText(elev.toFixed(1) + "°", p.x, p.y - 66);
+  }
   if (S.phase === "flying") drawTrail(S.trail, "#fff", 0.6);
 
   for (const q of S.parts) {
@@ -564,9 +575,33 @@ $("angle").addEventListener("input", (e) => {
   p.angle = dir > 0 ? v : 180 - v; syncHud();
 });
 // Pointer events cover mouse and touch: hold the button to charge, let go to fire.
-$("fire").addEventListener("pointerdown", (e) => { $("fire").setPointerCapture(e.pointerId); startCharge(); });
+$("fire").addEventListener("pointerdown", (e) => { e.preventDefault(); $("fire").setPointerCapture(e.pointerId); startCharge(); });
+$("fire").addEventListener("contextmenu", (e) => e.preventDefault());   // Android long-press menu
 $("fire").addEventListener("pointerup", () => { if (!S.players[S.turn].cpu) release(); });
 $("fire").addEventListener("pointercancel", () => { if (!S.players[S.turn].cpu) S.charge = null; });
+
+// Touch aiming: press near the active cannon and slide sideways to swing the barrel.
+// Sensitivity is per screen pixel, so it feels the same on a phone and a monitor.
+const DRAG_DEG_PER_PX = 0.35;
+let aimDrag = null;
+cv.addEventListener("pointerdown", (e) => {
+  const p = S.players[S.turn];
+  if (S.phase !== "aim" || p.cpu || S.charge !== null) return;
+  const rect = cv.getBoundingClientRect(), scale = W / rect.width;
+  const gx = (e.clientX - rect.left) * scale, gy = (e.clientY - rect.top) * scale;
+  const reach = Math.max(90, 70 * scale);   // at least ~70 screen px, a comfortable finger target
+  if (Math.hypot(gx - p.x, gy - (p.y - 10)) > reach) return;
+  cv.setPointerCapture(e.pointerId);
+  aimDrag = { id: e.pointerId, x: e.clientX, angle: p.angle };
+});
+cv.addEventListener("pointermove", (e) => {
+  if (!aimDrag || e.pointerId !== aimDrag.id || S.phase !== "aim") return;
+  const p = S.players[S.turn];
+  p.angle = clamp(aimDrag.angle - (e.clientX - aimDrag.x) * DRAG_DEG_PER_PX, 0, 180);   // drag right → barrel right
+  syncHud();
+});
+for (const ev of ["pointerup", "pointercancel"])
+  cv.addEventListener(ev, (e) => { if (aimDrag && e.pointerId === aimDrag.id) aimDrag = null; });
 $("newGame").addEventListener("click", () => { $("newGame").blur(); newRound(); });
 $("changeMode").addEventListener("click", () => { $("changeMode").blur(); showMenu(); });
 for (const b of document.querySelectorAll("#menu button"))
