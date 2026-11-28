@@ -4,7 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Canhonaço</title>
-<link rel="icon" href="data:,">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#14161c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Canhonaço">
 <style>
   :root { --bg:#14161c; --panel:#1f232c; --ink:#e9e6df; --muted:#9aa0ab; --accent:#f2b134; }
   * { box-sizing:border-box; }
@@ -597,6 +603,7 @@ function frame(now) {
   render();
   requestAnimationFrame(frame);
 }
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 showMenu();   // the round behind the menu stays frozen until a mode is picked
 requestAnimationFrame(frame);
 </script>

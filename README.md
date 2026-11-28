@@ -23,6 +23,14 @@ A força carrega enquanto você segura; cheia, o tiro sai sozinho. O anel branco
 
 **Modos:** contra o computador ou contra outra pessoa, revezando o mesmo teclado ou a mesma tela.
 
+## Instalar como app
+
+O Canhonaço é um PWA: depois de instalado abre em tela cheia e funciona offline.
+
+- **Chrome / Edge (computador ou Android):** ícone de instalar na barra de endereço, ou menu ⋮ → Instalar app.
+- **Safari no iPhone/iPad:** Compartilhar → Adicionar à Tela de Início.
+- **Safari no Mac:** Arquivo → Adicionar ao Dock.
+
 ## Física
 
 Toda a balística fica em [`physics.js`](physics.js) e é a mesma usada pelo tiro, pelos detritos das explosões e pela mira do computador.
