@@ -16,12 +16,26 @@ Dois canhões, um morro no meio e o vento mudando a cada turno. Mire, carregue a
 | --- | --- | --- |
 | Ângulo | ↑ ↓ ou ← → (Shift para ajuste fino) | arraste na horizontal perto do canhão, ou o controle de ângulo |
 | Força e tiro | segure **Espaço**, solte para atirar | segure o botão, solte para atirar |
-| Nova rodada | Enter | botão Nova rodada |
+| Continuar / próxima fase | Enter | botão Continuar |
 | Menu de modos | Esc | botão Trocar modo |
 
 A força carrega enquanto você segura; cheia, o tiro sai sozinho. O anel branco na barra marca a força do seu tiro anterior.
 
-**Modos:** contra o computador ou contra outra pessoa, revezando o mesmo teclado ou a mesma tela.
+## Modos
+
+**Campanha contra o computador:** cinco fases, cada vez mais difíceis. A pontuação final é a vida total que você perdeu; quanto menos, melhor, e o recorde fica salvo no navegador. Se perder uma fase, você tenta de novo, mas a vida perdida na tentativa continua contando.
+
+| Fase | Sua vida | Inimigos (100 HP cada) |
+| --- | --- | --- |
+| 1 | 100 | 1 CPU fácil |
+| 2 | 100 | 1 CPU médio |
+| 3 | 150 | 2 CPUs fáceis |
+| 4 | 250 | 2 CPUs médios |
+| 5 | 300 | 1 CPU difícil |
+
+A CPU calcula a mira com a mesma física do jogo e erra de propósito; a dificuldade define o tamanho do erro e o quanto ela corrige a cada tiro.
+
+**2 jogadores:** vocês revezam o mesmo teclado ou a mesma tela, com placar de vitórias.
 
 ## Instalar como app
 

@@ -52,9 +52,9 @@
   <canvas id="game"></canvas>
   <div id="menu">
     <h2>Escolha o modo</h2>
-    <button class="cpu" data-mode="cpu">Contra o computador</button>
+    <button class="cpu" data-mode="cpu">Campanha contra o computador</button>
     <button data-mode="pvp">Contra outra pessoa</button>
-    <p>No modo de 2 jogadores vocês revezam o mesmo teclado ou a mesma tela.</p>
+    <p>Campanha: 5 fases, cada vez mais difíceis. Quanto menos vida você perder, melhor a pontuação.<br>2 jogadores: vocês revezam o mesmo teclado ou a mesma tela.</p>
   </div>
 </div>
 <div id="hud">
@@ -197,29 +197,104 @@ function noise(dur, freq, vol) {
 // ---------- game state ----------
 const S = {
   mode: "cpu", players: [], turn: 0, wind: 0, phase: "aim", timer: 0,
-  shell: null, trail: [], parts: [], shake: 0, flash: 0, score: [0, 0], cpu: null, cpuShots: 0,
+  shell: null, trail: [], parts: [], shake: 0, flash: 0, score: [0, 0], cpu: null, charge: null,
+  stage: 0, lost: 0, stageLost: 0, result: null,   // campaign: current stage, HP lost overall and in this stage
 };
 const BLAST = 28;
 
+// CPU difficulty is aiming error: spread on the first shot (×3° angle, ×9 power),
+// how much it tightens each shot, and the floor it never goes below.
+const AI = {
+  facil:   { label: "fácil",   spread: 1.8, learn: 0.12, floor: 0.9 },
+  medio:   { label: "médio",   spread: 1.0, learn: 0.28, floor: 0.12 },
+  dificil: { label: "difícil", spread: 0.5, learn: 0.3,  floor: 0.03 },
+};
+// Campaign vs CPU. hp is the player's; every CPU starts with 100.
+const STAGES = [
+  { hp: 100, cpus: ["facil"] },
+  { hp: 100, cpus: ["medio"] },
+  { hp: 150, cpus: ["facil", "facil"] },
+  { hp: 250, cpus: ["medio", "medio"] },
+  { hp: 300, cpus: ["dificil"] },
+];
+const BEST_KEY = "canhonaco-best";
+const readBest = () => { try { const v = localStorage.getItem(BEST_KEY); return v === null ? null : +v; } catch { return null; } };
+const saveBest = (v) => { try { localStorage.setItem(BEST_KEY, String(v)); } catch { /* private mode */ } };
+
+const cannon = (o) => ({ angle: o.dir > 0 ? 45 : 135, power: 60, vy: 0, fallFrom: 0, trail: [], shots: 0, maxHp: o.hp, ...o });
+
 function newRound() {
-  const pads = [rand(W * 0.08, W * 0.2), rand(W * 0.8, W * 0.92)];
+  const campaign = S.mode === "cpu", stage = STAGES[S.stage];
+  const pads = campaign && stage.cpus.length === 2
+    ? [rand(W * 0.06, W * 0.16), rand(W * 0.56, W * 0.66), rand(W * 0.84, W * 0.93)]
+    : [rand(W * 0.08, W * 0.2), rand(W * 0.8, W * 0.92)];
   const ys = genTerrain(pads);
-  const human2 = S.mode === "pvp";
-  S.players = [
-    { name: "Vermelho", color: "#d9483b", x: pads[0], y: ys[0], angle: 45, power: 60, hp: 100, cpu: false, vy: 0, fallFrom: 0, trail: [] },
-    { name: human2 ? "Azul" : "CPU", color: "#3b7dd9", x: pads[1], y: ys[1], angle: 135, power: 60, hp: 100, cpu: !human2, vy: 0, fallFrom: 0, trail: [] },
-  ];
-  S.turn = Math.random() < 0.5 ? 0 : 1;
+  S.players = [cannon({ name: campaign ? "Você" : "Vermelho", color: "#d9483b", x: pads[0], y: ys[0], hp: campaign ? stage.hp : 100, dir: 1, team: 0, cpu: null })];
+  if (campaign)
+    stage.cpus.forEach((lvl, i) => S.players.push(cannon({
+      name: stage.cpus.length > 1 ? `CPU ${i + 1} · ${AI[lvl].label}` : `CPU ${AI[lvl].label}`,
+      color: ["#3b7dd9", "#8a5cd6"][i], x: pads[i + 1], y: ys[i + 1], hp: 100, dir: -1, team: 1, cpu: AI[lvl],
+    })));
+  else S.players.push(cannon({ name: "Azul", color: "#3b7dd9", x: pads[1], y: ys[1], hp: 100, dir: -1, team: 1, cpu: null }));
+  S.turn = campaign ? 0 : Math.random() < 0.5 ? 0 : 1;   // in the campaign you always shoot first
   S.wind = Math.round(rand(-60, 60));
-  S.parts = []; S.shell = null; S.cpuShots = 0;
+  S.parts = []; S.shell = null; S.stageLost = 0; S.result = null;
   startTurn();
 }
 
 function startTurn() {
   S.phase = "aim"; S.timer = 0; S.cpu = null; S.charge = null;
   const p = S.players[S.turn];
-  if (p.cpu) S.cpu = { plan: cpuAim(p, S.players[1 - S.turn]), from: { a: p.angle, p: p.power } };
+  if (p.cpu) S.cpu = { plan: cpuAim(p, S.players.find((q) => q.team !== p.team && q.hp > 0)), from: { a: p.angle, p: p.power } };
   syncHud();
+}
+
+// All damage goes through here so the campaign can count what the player lost.
+function hurt(p, dmg, y) {
+  if (dmg <= 0 || p.hp <= 0) return;
+  const real = Math.min(p.hp, dmg);
+  p.hp -= real;
+  if (S.mode === "cpu" && p.team === 0) { S.lost += real; S.stageLost += real; }
+  S.parts.push({ k: "text", x: p.x, y: y - 46, vx: 0, vy: -30, txt: "-" + real, life: 1.4, max: 1.4 });
+}
+
+const teamAlive = (t) => S.players.some((p) => p.team === t && p.hp > 0);
+function nextTurn() {
+  for (let i = 1; i <= S.players.length; i++) {
+    const j = (S.turn + i) % S.players.length;
+    if (S.players[j].hp > 0) return j;
+  }
+  return S.turn;
+}
+
+function endRound() {
+  const a0 = teamAlive(0), a1 = teamAlive(1);
+  S.phase = "over";
+  if (S.mode === "pvp") {
+    const w = a0 && !a1 ? S.players[0] : !a0 && a1 ? S.players[1] : null;
+    if (w) S.score[w.team]++;
+    S.result = { title: w ? `${w.name} venceu!` : "Empate!", color: w ? w.color : "#fff", sub: "Enter ou Continuar para a próxima rodada", next: "retry" };
+  } else if (a0 && !a1 && S.stage === STAGES.length - 1) {
+    const best = readBest(), record = best === null || S.lost < best;
+    if (record) saveBest(S.lost);
+    S.result = { title: "Campanha completa!", color: "#f2b134", next: "restart",
+      sub: `Vida perdida: ${S.lost}${record ? " · novo recorde!" : ` · recorde: ${best}`} · Enter para jogar de novo` };
+  } else if (a0 && !a1) {
+    S.result = { title: `Fase ${S.stage + 1} concluída!`, color: "#6fd36a", next: "advance",
+      sub: `Vida perdida na fase: ${S.stageLost} · total: ${S.lost} · Enter: próxima fase` };
+  } else {
+    S.result = { title: `Você perdeu a fase ${S.stage + 1}`, color: "#e2513f", next: "retry",
+      sub: `Vida perdida até agora: ${S.lost} · Enter: tentar de novo` };
+  }
+  syncHud();
+}
+
+// Enter / Continuar. Restarting a stage keeps the HP already lost on the scoreboard.
+function continueGame() {
+  const next = S.phase === "over" ? S.result.next : "retry";
+  if (next === "advance") S.stage++;
+  if (next === "restart") { S.stage = 0; S.lost = 0; }
+  newRound();
 }
 
 const muzzle = (p) => {
@@ -265,11 +340,7 @@ function explode(x, y) {
   S.shake = 14; S.flash = 1;
   for (const p of S.players) {
     const d = Math.hypot(p.x - x, p.y - 8 - y);
-    const dmg = d < BLAST + 16 ? Math.round(65 * (1 - d / (BLAST + 16)) + (d < 14 ? 10 : 0)) : 0;
-    if (dmg > 0 && p.hp > 0) {
-      p.hp = Math.max(0, p.hp - dmg);
-      S.parts.push({ k: "text", x: p.x, y: p.y - 46, vx: 0, vy: -30, txt: "-" + dmg, life: 1.4, max: 1.4 });
-    }
+    hurt(p, d < BLAST + 16 ? Math.round(65 * (1 - d / (BLAST + 16)) + (d < 14 ? 10 : 0)) : 0, p.y);
   }
   S.parts.push({ k: "fire", x, y, r: BLAST * 1.5, life: 0.45, max: 0.45 });
   for (let i = 0; i < 40; i++) {
@@ -305,8 +376,8 @@ function cpuAim(me, foe) {
   const e0 = best.elev, p0 = best.power;
   for (let e = e0 - 2.5; e <= e0 + 2.5; e += 0.5) for (let pw = p0 - 3; pw <= p0 + 3; pw += 0.5) test(e, clamp(pw, 5, 100));
   // Error shrinks each shot: the CPU "walks in" its fire like a human would.
-  const k = Math.max(0.12, 1 - S.cpuShots * 0.28);
-  S.cpuShots++;
+  const ai = me.cpu, k = Math.max(ai.floor, ai.spread - me.shots * ai.learn);
+  me.shots++;
   return { angle: best.angle + rand(-1, 1) * 3 * k, power: clamp(best.power + rand(-1, 1) * 9 * k, 5, 100) };
 }
 
@@ -324,7 +395,7 @@ function update(dt) {
   const p = S.players[S.turn];
   if (S.phase === "aim" && !p.cpu) {
     const fine = keys.Shift ? 0.2 : 1;
-    const up = (S.players[1 - S.turn].x > p.x ? 1 : -1) * 40 * fine * dt;   // ↑ raises the barrel
+    const up = p.dir * 40 * fine * dt;   // ↑ raises the barrel
     if (keys.ArrowLeft) p.angle = clamp(p.angle + 40 * fine * dt, 0, 180);
     if (keys.ArrowRight) p.angle = clamp(p.angle - 40 * fine * dt, 0, 180);
     if (keys.ArrowUp) p.angle = clamp(p.angle + up, 0, 180);
@@ -359,13 +430,9 @@ function update(dt) {
     let moving = false;
     for (const pl of S.players) if (fall(pl, dt)) moving = true;
     if (!moving && S.timer > 0.9) {
-      const dead = S.players.filter((pl) => pl.hp <= 0);
-      if (dead.length) {
-        S.phase = "over";
-        if (dead.length === 1) S.score[S.players.indexOf(dead[0]) ^ 1]++;
-        syncHud();
-      } else {
-        S.turn ^= 1;
+      if (!teamAlive(0) || !teamAlive(1)) endRound();
+      else {
+        S.turn = nextTurn();
         S.wind = Math.round(clamp(S.wind + rand(-35, 35), -120, 120));
         startTurn();
       }
@@ -395,11 +462,7 @@ function fall(pl, dt) {
   for (let y = Math.floor(pl.y) + 1; y <= Math.floor(ny); y++) {
     if (supportedAt(y)) {
       const dist = y - pl.fallFrom;
-      if (dist > 18 && pl.hp > 0) {
-        const dmg = Math.round((dist - 18) * 0.5);
-        pl.hp = Math.max(0, pl.hp - dmg);
-        S.parts.push({ k: "text", x: pl.x, y: y - 46, vx: 0, vy: -30, txt: "-" + dmg, life: 1.4, max: 1.4 });
-      }
+      if (dist > 18) hurt(pl, Math.round((dist - 18) * 0.5), y);
       pl.y = y; pl.vy = 0;
       return true;
     }
@@ -448,8 +511,9 @@ function drawCannon(p, active) {
   ctx.globalAlpha = 1;
   // health bar
   ctx.fillStyle = "#0008"; ctx.fillRect(-18, -40, 36, 5);
-  ctx.fillStyle = p.hp > 50 ? "#6fd36a" : p.hp > 25 ? "#f2b134" : "#e2513f";
-  ctx.fillRect(-18, -40, (36 * p.hp) / 100, 5);
+  const f = p.hp / p.maxHp;
+  ctx.fillStyle = f > 0.5 ? "#6fd36a" : f > 0.25 ? "#f2b134" : "#e2513f";
+  ctx.fillRect(-18, -40, 36 * f, 5);
   if (active) {
     const bob = Math.sin(performance.now() / 180) * 3;
     ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.moveTo(-6, -54 + bob); ctx.lineTo(6, -54 + bob); ctx.lineTo(0, -46 + bob); ctx.fill();
@@ -477,16 +541,21 @@ function drawWind() {
 }
 
 function drawScoreboard() {
-  ctx.font = "600 14px system-ui";
-  S.players.forEach((p, i) => {
-    ctx.textAlign = i ? "right" : "left";
-    const x = i ? W - 16 : 16;
-    ctx.fillStyle = "#0006"; ctx.beginPath(); ctx.roundRect(i ? W - 186 : 8, 8, 178, 36, 10); ctx.fill();
-    ctx.fillStyle = p.color; ctx.fillText(`${p.name}  ${S.score[i]}`, x, 24);
+  const right = S.players.filter((p) => p.team === 1);
+  for (const p of S.players) {
+    const isR = p.team === 1, top = 8 + (isR ? right.indexOf(p) : 0) * 42, x = isR ? W - 16 : 16;
+    ctx.textAlign = isR ? "right" : "left";
+    ctx.fillStyle = "#0006"; ctx.beginPath(); ctx.roundRect(isR ? W - 186 : 8, top, 178, 36, 10); ctx.fill();
+    ctx.font = "600 14px system-ui"; ctx.fillStyle = p.color;
+    ctx.fillText(S.mode === "pvp" ? `${p.name}  ${S.score[p.team]}` : p.name, x, top + 16);
     ctx.fillStyle = "#fff"; ctx.font = "12px system-ui";
-    ctx.fillText(`${Math.round(p.hp)} HP`, x, 38);
-    ctx.font = "600 14px system-ui";
-  });
+    ctx.fillText(`${Math.round(p.hp)} / ${p.maxHp} HP`, x, top + 30);
+  }
+  if (S.mode === "cpu") {
+    ctx.fillStyle = "#0006"; ctx.beginPath(); ctx.roundRect(W / 2 - 95, 48, 190, 24, 8); ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.font = "600 11px system-ui"; ctx.textAlign = "center";
+    ctx.fillText(`FASE ${S.stage + 1}/${STAGES.length} · VIDA PERDIDA ${S.lost}`, W / 2, 64);
+  }
 }
 
 function render() {
@@ -507,7 +576,7 @@ function render() {
   S.players.forEach((p, i) => drawCannon(p, i === S.turn && S.phase === "aim"));
   if (S.phase === "aim") drawPowerMeter(S.players[S.turn]);
   if (aimDrag && S.phase === "aim") {
-    const p = S.players[S.turn], dir = S.players[1 - S.turn].x > p.x ? 1 : -1;
+    const p = S.players[S.turn], dir = p.dir;
     const elev = dir > 0 ? p.angle : 180 - p.angle;
     ctx.font = "700 15px system-ui"; ctx.textAlign = "center"; ctx.lineWidth = 3;
     ctx.strokeStyle = "#000a"; ctx.fillStyle = "#fff";
@@ -548,29 +617,29 @@ function render() {
   drawScoreboard();
 
   if (S.phase === "over") {
-    const alive = S.players.find((p) => p.hp > 0);
     ctx.fillStyle = "#0009"; ctx.fillRect(0, H / 2 - 60, W, 120);
-    ctx.textAlign = "center"; ctx.fillStyle = alive ? alive.color : "#fff";
+    ctx.textAlign = "center"; ctx.fillStyle = S.result.color;
     ctx.font = "800 44px system-ui";
-    ctx.fillText(alive ? `${alive.name} venceu!` : "Empate!", W / 2, H / 2 + 6);
+    ctx.fillText(S.result.title, W / 2, H / 2 + 6);
     ctx.fillStyle = "#fff"; ctx.font = "16px system-ui";
-    ctx.fillText("Enter ou Novo jogo para a próxima rodada", W / 2, H / 2 + 38);
+    ctx.fillText(S.result.sub, W / 2, H / 2 + 38);
   }
 }
 
 // ---------- HUD ----------
 function syncHud() {
   const p = S.players[S.turn];
-  const dir = S.players[1 - S.turn].x > p.x ? 1 : -1;
+  const dir = p.dir;
   const elev = dir > 0 ? p.angle : 180 - p.angle;   // angle shown relative to the enemy's side
   $("angle").value = elev; $("angleV").textContent = elev.toFixed(1) + "°";
   const shown = S.charge ?? p.lastPower;
   $("powerV").textContent = shown == null ? "–" : shown.toFixed(0) + "%";
   const locked = S.phase !== "aim" || p.cpu;
   for (const id of ["angle", "fire"]) $(id).disabled = locked;
+  $("newGame").textContent = S.phase === "over" ? "Continuar" : S.mode === "cpu" ? "Reiniciar fase" : "Nova rodada";
 }
 $("angle").addEventListener("input", (e) => {
-  const p = S.players[S.turn], dir = S.players[1 - S.turn].x > p.x ? 1 : -1;
+  const p = S.players[S.turn], dir = p.dir;
   const v = +e.target.value;
   p.angle = dir > 0 ? v : 180 - v; syncHud();
 });
@@ -602,13 +671,13 @@ cv.addEventListener("pointermove", (e) => {
 });
 for (const ev of ["pointerup", "pointercancel"])
   cv.addEventListener(ev, (e) => { if (aimDrag && e.pointerId === aimDrag.id) aimDrag = null; });
-$("newGame").addEventListener("click", () => { $("newGame").blur(); newRound(); });
+$("newGame").addEventListener("click", () => { $("newGame").blur(); continueGame(); });
 $("changeMode").addEventListener("click", () => { $("changeMode").blur(); showMenu(); });
 for (const b of document.querySelectorAll("#menu button"))
   b.addEventListener("click", () => {
-    S.mode = b.dataset.mode; S.score = [0, 0];
+    S.mode = b.dataset.mode; S.score = [0, 0]; S.stage = 0; S.lost = 0;
     $("menu").hidden = true; b.blur();
-    $("modeV").textContent = S.mode === "cpu" ? "Você vs CPU" : "2 jogadores";
+    $("modeV").textContent = S.mode === "cpu" ? "Campanha vs CPU" : "2 jogadores";
     newRound();
   });
 function showMenu() { newRound(); S.phase = "menu"; syncHud(); $("menu").hidden = false; }
@@ -617,7 +686,7 @@ addEventListener("keydown", (e) => {
   if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", " "].includes(e.key)) e.preventDefault();
   keys[e.key] = true;
   if (e.key === " " && !e.repeat) startCharge();
-  if (e.key === "Enter" && S.phase === "over") newRound();
+  if (e.key === "Enter" && S.phase === "over") continueGame();
   if (e.key === "Escape") showMenu();
 });
 addEventListener("keyup", (e) => {

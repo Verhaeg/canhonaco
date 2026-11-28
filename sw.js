@@ -1,6 +1,6 @@
 // Offline support: serve from cache instantly, refresh the cache in the background.
 // ponytail: stale-while-revalidate means a new deploy shows up on the second load.
-const CACHE = "canhonaco-v2";
+const CACHE = "canhonaco-v3";
 const FILES = ["./", "index.html", "physics.js", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png"];
 
 self.addEventListener("install", (e) => {
